@@ -69,6 +69,29 @@ const SC='https://www.googleapis.com/auth/drive.appdata',DF='hvsi-data.json',
 lsg=k=>{try{return localStorage.getItem(k)}catch(e){return null}},lss=(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch(e){}},
 GD={on:lsg('hvsi_gd')=='1',st:'idle',msg:'',busy:false,again:false,t:+lsg('hvsi_gdt')||0,tk:null,tmr:null},
 cid=()=>lsg('hvsi_cid')||GD_CLIENT_ID,
+NAT=()=>!!(window.Capacitor&&Capacitor.isNativePlatform&&Capacitor.isNativePlatform()),
+devModal=(code,url)=>{$('#md').innerHTML=`<div class="mc"><h2>Conectar ao Google Drive</h2><p>1. Em outro aparelho, ou no navegador deste, abra:</p><p><b>${esc(url)}</b></p><p>2. Digite o código:</p><p style="font-size:28px;letter-spacing:3px;margin:4px 0"><b>${esc(code)}</b></p><p class="mu">Esta janela fecha sozinha quando você autorizar.</p><div class="bt"><button class="g" id="dvo">Abrir o endereço</button><button class="g" id="dvc">Cancelar</button></div></div>`;$('#md').className='o';$('#dvo').onclick=()=>{const B=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.Browser;B?B.open({url}):window.open(url,'_blank')}},
+wauth=async id=>{const rnd=n=>crypto.getRandomValues(new Uint8Array(n)),b64=a=>btoa(String.fromCharCode(...a)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''),v=b64(rnd(48)),st=b64(rnd(16)),ru=location.origin+location.pathname.replace(/[^/]*$/,''),ch=b64(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v))));
+lss('hvsi_pk',JSON.stringify({v,s:st,r:ru}));location.href='https://accounts.google.com/o/oauth2/v2/auth?'+new URLSearchParams({client_id:id,redirect_uri:ru,response_type:'code',scope:SC,access_type:'offline',prompt:'consent select_account',code_challenge:ch,code_challenge_method:'S256',state:st})},
+wret=async()=>{const q=new URLSearchParams(location.search),pk=JSON.parse(lsg('hvsi_pk')||'{}');history.replaceState(null,'',location.pathname);lss('hvsi_pk',null);
+if(q.get('error')||!q.get('code')||q.get('state')!=pk.s){gds('err','Login cancelado ou inválido · toque em Sincronizar agora');return}
+gds('busy');try{const r=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:cid(),client_secret:lsg('hvsi_cs')||'',code:q.get('code'),code_verifier:pk.v,redirect_uri:pk.r,grant_type:'authorization_code'}).toString()}),j=await r.json();
+if(!j.access_token)throw new Error(j.error||'auth');GD.tk={t:j.access_token,exp:Date.now()+(+j.expires_in||3600)*1e3};if(j.refresh_token)lss('hvsi_rt',j.refresh_token);GD.on=true;lss('hvsi_gd','1');syncNow(false)}
+catch(e){gds('err','Não foi possível concluir o login ('+e.message+') · confira ID e chave secreta')}},
+ntoken=async int=>{const id=cid(),cs=lsg('hvsi_cs');if(!id||!cs)throw new Error('cid');
+const TU='https://oauth2.googleapis.com/token',post=async(u,o)=>{const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(o).toString()});let j={};try{j=await r.json()}catch(e){}return j},
+set=j=>{GD.tk={t:j.access_token,exp:Date.now()+(+j.expires_in||3600)*1e3};if(j.refresh_token)lss('hvsi_rt',j.refresh_token);GD.on=true;lss('hvsi_gd','1');return j.access_token},rt=lsg('hvsi_rt');
+if(rt){const j=await post(TU,{client_id:id,client_secret:cs,refresh_token:rt,grant_type:'refresh_token'});if(j.access_token)return set(j);if(j.error=='invalid_grant')lss('hvsi_rt',null)}
+if(!int)throw new Error('auth');
+if(!NAT()){await wauth(id);return new Promise(()=>{})}
+const d=await post('https://oauth2.googleapis.com/device/code',{client_id:id,scope:SC});if(!d.device_code)throw new Error('auth');
+devModal(d.user_code,d.verification_url||d.verification_uri||'https://www.google.com/device');
+let stop=false;$('#dvc').onclick=()=>{stop=true;cm()};
+let wait=(+d.interval||5)*1e3;const end=Date.now()+(+d.expires_in||1800)*1e3;
+while(!stop&&Date.now()<end){await new Promise(ok=>setTimeout(ok,wait));if(stop)break;
+const j=await post(TU,{client_id:id,client_secret:cs,device_code:d.device_code,grant_type:'urn:ietf:params:oauth:grant-type:device_code'});
+if(j.access_token){cm();return set(j)}if(j.error=='slow_down')wait+=5000;else if(j.error&&j.error!='authorization_pending'){cm();throw new Error('auth')}}
+cm();throw new Error(stop?'cancel':'auth')},
 sstr=o=>JSON.stringify(o,(k,v)=>v&&typeof v=='object'&&!Array.isArray(v)?Object.keys(v).sort().reduce((a,x)=>(a[x]=v[x],a),{}):v),
 byId=(a,b)=>String(a.id).localeCompare(String(b.id)),
 norm=d=>({items:[...(d.items||[])].sort(byId),lists:[...(d.lists||[])].sort(byId),del:[...(d.del||[])].sort((a,b)=>(a.t+a.id).localeCompare(b.t+b.id))}),
@@ -81,10 +104,12 @@ return{v:1,items,lists,del:[...dl.values()].filter(d=>d._u>lim)}},
 applyD=m=>{S.items=m.items;S.lists=m.lists;S.del=m.del;rsnap();persist();if($('#md').className!='o')render()},
 schedule=()=>{if(!GD.on)return;clearTimeout(GD.tmr);GD.tmr=setTimeout(()=>syncNow(false),4000)},
 loadGIS=()=>new Promise((ok,no)=>{if(window.google&&google.accounts&&google.accounts.oauth2)return ok();const s=document.createElement('script');s.src='https://accounts.google.com/gsi/client';s.onload=ok;s.onerror=()=>no(new Error('offline'));document.head.append(s)}),
-gtoken=async int=>{if(GD.tk&&GD.tk.exp>Date.now()+6e4)return GD.tk.t;if(!cid())throw new Error('cid');await loadGIS();return new Promise((ok,no)=>{const tc=google.accounts.oauth2.initTokenClient({client_id:cid(),scope:SC,callback:r=>{if(r.error)return no(new Error(r.error));GD.tk={t:r.access_token,exp:Date.now()+(+r.expires_in||3600)*1e3};GD.on=true;lss('hvsi_gd','1');ok(r.access_token)},error_callback:e=>no(new Error((e&&e.type)||'auth'))});tc.requestAccessToken({prompt:int?'':'none'})})},
+gtoken=async int=>{if(GD.tk&&GD.tk.exp>Date.now()+6e4)return GD.tk.t;if(NAT()||lsg('hvsi_cs'))return ntoken(int);if(!cid())throw new Error('cid');await loadGIS();return new Promise((ok,no)=>{const tc=google.accounts.oauth2.initTokenClient({client_id:cid(),scope:SC,callback:r=>{if(r.error)return no(new Error(r.error));GD.tk={t:r.access_token,exp:Date.now()+(+r.expires_in||3600)*1e3};GD.on=true;lss('hvsi_gd','1');ok(r.access_token)},error_callback:e=>no(new Error((e&&e.type)||'auth'))});tc.requestAccessToken({prompt:int?'select_account':'none'})})},
 dr=async(url,o,tk)=>{const r=await fetch(url,{...o,headers:{Authorization:'Bearer '+tk,...((o||{}).headers||{})}});if(r.status==401){GD.tk=null;throw new Error('auth')}if(!r.ok)throw new Error('http'+r.status);return r},
 gds=(st,msg)=>{GD.st=st;GD.msg=msg||'';renderGD()};
-async function syncNow(int){if(GD.busy){GD.again=true;return}if(!navigator.onLine&&!int){gds('off');return}GD.busy=true;gds('busy');
+async function syncNow(int){if(GD.busy){GD.again=true;return}if(!navigator.onLine&&!int){gds('off');return}
+if(!int&&GD.sf&&Date.now()-GD.sf<3e5&&!(GD.tk&&GD.tk.exp>Date.now()+6e4)){gds('err','Login do Google expirou · toque em Sincronizar agora');return}
+GD.la=Date.now();GD.busy=true;gds('busy');
 try{let tk=await gtoken(int),f,rem;
 const run=async()=>{const q=encodeURIComponent(`name='${DF}'`),j=await(await dr(`https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id)&pageSize=1`,{},tk)).json();f=j.files&&j.files[0];rem=f?await(await dr(`https://www.googleapis.com/drive/v3/files/${f.id}?alt=media`,{},tk)).json():null};
 try{await run()}catch(e){if(e.message!='auth')throw e;tk=await gtoken(int);await run()}
@@ -95,12 +120,13 @@ if(sstr(norm(m))!=sstr(norm(loc)))applyD(m);
 if(!rem||sstr(norm(m))!=sstr(norm(rem))){const body=JSON.stringify(snapD());
 if(f)await dr(`https://www.googleapis.com/upload/drive/v3/files/${f.id}?uploadType=media`,{method:'PATCH',headers:{'Content-Type':'application/json'},body},tk);
 else{const bd='hvsib'+Date.now();await dr('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart',{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+bd},body:`--${bd}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({name:DF,parents:['appDataFolder']})}\r\n--${bd}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${bd}--`},tk)}}
-GD.t=Date.now();lss('hvsi_gdt',GD.t);GD.busy=false;gds('ok');foot()}
-catch(e){GD.busy=false;const c=e.message;gds(c=='offline'||c=='Failed to fetch'?'off':c=='cid'?'cid':'err',c=='bad'?'O arquivo na nuvem está em formato inesperado; nada foi alterado.':'')}
+GD.t=Date.now();GD.sf=0;lss('hvsi_gdt',GD.t);GD.busy=false;gds('ok');foot()}
+catch(e){GD.busy=false;const c=e.message;if(!int&&c!='offline'&&c!='Failed to fetch'&&c!='cid'&&c!='bad')GD.sf=Date.now();gds(c=='offline'||c=='Failed to fetch'?'off':c=='cancel'?'idle':c=='cid'?'cid':'err',c=='bad'?'O arquivo na nuvem está em formato inesperado; nada foi alterado.':'')}
 finally{GD.busy=false;if(GD.again){GD.again=false;schedule()}}}
 function renderGD(){const el=$('#gd');if(!el)return;const t=GD.t?new Date(GD.t).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
 const msg={idle:'',busy:'Sincronizando…',ok:'Sincronizado · '+t,off:'Sem internet · sincroniza quando voltar',cid:'Informe o ID do cliente Google para conectar',err:GD.msg||'Não foi possível sincronizar · toque em Sincronizar agora'}[GD.st]||'';
-el.innerHTML=GD.on?`<div class="hd">Google Drive</div><div class="mu ${GD.st=='err'?'er':''}" style="padding:2px 16px 8px">${esc(msg||('Conectado'+(t?' · '+t:'')))}</div><button class="nv" onclick="ACT.gdn()">Sincronizar agora</button><button class="nv" onclick="ACT.gdo()">Desconectar</button>`:`<div class="hd">Google Drive</div><button class="nv" onclick="ACT.gdc()">Conectar ao Google Drive</button><button class="nv" onclick="ACT.gdid()">ID do cliente Google</button><div class="mu" style="padding:6px 16px 10px">${esc(GD.st=='cid'?msg:'Opcional · dados salvos só neste aparelho')}</div>`}
+const k=GD.on?'1':'0';if(el.dataset.k!==k){el.dataset.k=k;el.innerHTML=GD.on?`<div class="hd">Google Drive</div><div class="mu" id="gdm" style="padding:2px 16px 8px"></div><button class="nv" onclick="ACT.gdn()">Sincronizar agora</button><button class="nv" onclick="ACT.gdo()">Desconectar</button>`:`<div class="hd">Google Drive</div><button class="nv" onclick="ACT.gdc()">Conectar ao Google Drive</button><button class="nv" onclick="ACT.gdid()">ID do cliente Google</button><div class="mu" id="gdm" style="padding:6px 16px 10px"></div>`}
+const gm=$('#gdm');if(gm){gm.textContent=GD.on?(msg||('Conectado'+(t?' · '+t:''))):(GD.st=='cid'?msg:'Opcional · dados salvos só neste aparelho');gm.classList.toggle('er',GD.on&&GD.st=='err')}}
 
 const BL={date:['Data prevista','date'],value:['Valor financeiro (R$)','money'],prog:['Progresso (%)','number'],obs:['Observação (texto livre)','ta'],text:['Texto curto'],link:['Link / Ref']};
 const MODS=[['org','Organização Geral'],['trip','Viagens'],['goal','Metas & Objetivos'],['amort','Amortizações & Depreciações'],['market','Mercado'],['task','Tarefas']];
@@ -257,10 +283,10 @@ form('Inflação em lote',[['p','Percentual (%)','number'],['r','Mês de referê
 A.forEach(i=>{const k=ks(i);if(k=='f.value')i.f.value=f(+i.f.value);else{i[k]=f(+i[k]);i.inf={p:r.p,r:r.r||m};if(i.type!='trip')sync(i)}});
 save();render();toast(`${String(r.p).replace('.',',')}% aplicado a ${A.length} ${A.length>1?'itens':'item'}`,()=>{S.items=JSON.parse(bak);save();render()})},
 `<p class="mu">Reajusta o valor previsto de <b>${A.length}</b> ${A.length>1?'itens pendentes':'item pendente'} desta tela. Valores já guardados ou gastos e itens concluídos não mudam.</p>`)},
-gdc(){if(!cid())return ACT.gdid(true);syncNow(true)},
+gdc(){if(!cid()||(NAT()&&!lsg('hvsi_cs')))return ACT.gdid(true);syncNow(true)},
 gdn(){syncNow(true)},
-gdo(){if(!confirm('Desconectar do Google Drive? Os dados continuam neste aparelho e na nuvem.'))return;GD.on=false;GD.tk=null;lss('hvsi_gd',null);gds('idle');render()},
-gdid(go_){form('ID do cliente Google',[['c','ID do cliente (OAuth, tipo Aplicativo da Web)']],{c:cid()},r=>{lss('hvsi_cid',(r.c||'').trim()||null);GD.tk=null;if(go_&&cid())syncNow(true);else renderGD()},'<p class="mu">Criado no Google Cloud, em APIs e serviços → Credenciais. Fica salvo só neste aparelho.</p>')},
+gdo(){if(!confirm('Desconectar do Google Drive? Os dados continuam neste aparelho e na nuvem.'))return;GD.on=false;GD.tk=null;lss('hvsi_gd',null);lss('hvsi_rt',null);gds('idle');render()},
+gdid(go_){const n=NAT();form('ID do cliente Google',n?[['c','ID do cliente (tipo TVs e dispositivos de entrada limitada)'],['s','Chave secreta do cliente']]:[['c','ID do cliente (OAuth, tipo Aplicativo da Web)'],['s','Chave secreta do cliente (opcional · mantém conectado)']],{c:cid(),s:lsg('hvsi_cs')},r=>{const o=lsg('hvsi_cs');lss('hvsi_cid',(r.c||'').trim().replace(/^https?:\/\//,'')||null);lss('hvsi_cs',(r.s||'').trim()||null);if((r.s||'').trim()!=(o||''))lss('hvsi_rt',null);GD.tk=null;if(go_&&cid()&&(!n||lsg('hvsi_cs')))syncNow(true);else renderGD()},'<p class="mu">Criado no Google Cloud, em APIs e serviços → Credenciais. Fica salvo só neste aparelho.</p>')},
 th(){S.theme=S.theme=='dark'?'light':'dark';apply();save()},
 ex(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(S,null,1)],{type:'application/json'}));a.download='hvsi-backup-'+today()+'.json';a.click()},
 im(e){const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{const d=JSON.parse(r.result);if(!d||!Array.isArray(d.items)||!Array.isArray(d.lists))throw 0;const c=clean(d),bad=c.bad;if(confirm('Substituir os dados atuais pelo backup?'+(bad?`\n\n${bad} ${bad>1?'registros inválidos serão ignorados':'registro inválido será ignorado'}.`:''))){S=Object.assign(S,d,{items:c.items,lists:c.lists,del:S.del});save();location.reload()}}catch(x){alert('Arquivo de backup inválido.')}};r.readAsText(f)}});
@@ -275,10 +301,10 @@ $('#mb').onclick=()=>{$('#sd').classList.toggle('o');$('#ov').classList.toggle('
 $('#ov').onclick=()=>{$('#sd').classList.remove('o');$('#ov').classList.remove('o')};
 $('#md').onclick=e=>{if(e.target.id=='md')cm()};
 $('#add').onclick=()=>V.startsWith('l:')?edit(null,'custom',V.slice(2)):edit(null,V);
-try{if(/^https?:/.test(location.protocol)){const l=document.createElement('link');l.rel='manifest';l.href='manifest.webmanifest';document.head.append(l);'serviceWorker' in navigator&&navigator.serviceWorker.register('sw.js').catch(()=>{})}else{const l=document.createElement('link');l.rel='manifest';l.href=URL.createObjectURL(new Blob([JSON.stringify({name:'HVSI',short_name:'HVSI',display:'standalone',background_color:'#16181c',theme_color:'#16181c',start_url:location.href})],{type:'application/manifest+json'}));document.head.append(l)}}catch(e){}
+try{if(NAT()){}else if(/^https?:/.test(location.protocol)){const l=document.createElement('link');l.rel='manifest';l.href='manifest.webmanifest';document.head.append(l);'serviceWorker' in navigator&&navigator.serviceWorker.register('sw.js').catch(()=>{})}else{const l=document.createElement('link');l.rel='manifest';l.href=URL.createObjectURL(new Blob([JSON.stringify({name:'HVSI',short_name:'HVSI',display:'standalone',background_color:'#16181c',theme_color:'#16181c',start_url:location.href})],{type:'application/manifest+json'}));document.head.append(l)}}catch(e){}
 try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
 addEventListener('online',()=>{if(GD.on)syncNow(false)});
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState=='visible'&&GD.on&&Date.now()-GD.t>6e4)syncNow(false)});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState=='visible'&&GD.on&&Date.now()-Math.max(GD.t||0,GD.la||0)>6e4)syncNow(false)});
 apply();render();
-if(GD.on)setTimeout(()=>syncNow(false),800);
+if(/[?&](code|error)=/.test(location.search)&&lsg('hvsi_pk'))wret();else if(GD.on)setTimeout(()=>syncNow(false),800);
 </script></body></html>
